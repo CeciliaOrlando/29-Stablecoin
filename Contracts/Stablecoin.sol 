@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.19;
+
+contract ERC20 {
+    mapping(address => uint256) public balanceOf;
+    mapping(address => mapping(address => uint256)) public allowance;
+    uint256 public totalSupply;
+    string public name;
+    string public symbol;
+    uint8 public decimals = 18;
+
+    event Transfer(address indexed from, address indexed to, uint256 value);
+    event Approval(address indexed owner, address indexed spender, uint256 value);
+
+    constructor(string memory _name, string memory _symbol) {
+        name = _name;
+        symbol = _symbol;
+    }
+
+    function _transfer(address _from, address _to, uint256 _value) internal {
+        require(balanceOf[_from] >= _value, "ERC20: transfer amount exceeds balance");
+        balanceOf[_from] -= _value;
+        balanceOf[_to] += _value;
+        emit Transfer(_from, _to, _value);
+    }
+
+    function transfer(address _to, uint256 _value) public returns (bool success) {
+        _transfer(msg.sender, _to, _value);
+        return true;
+    }
+}
+
+
+contract Stablecoin is ERC20 {
+    
+    address private immutable i_owner;
+
+    uint256 public s_ethUsdPrice = 2000 * 10**8; 
+
+    uint256 public constant MIN_COLLATERALIZATION_RATIO = 150; 
+    uint256 private constant RATIO_DENOMINATOR = 100;
+
+    mapping(address => uint256) public s_collateral; 
+    mapping(address => uint256) public s_stablecoinDebt;
+    
+    modifier onlyOwner() {
+        require(msg.sender == i_owner, "Only owner can call this function.");
+        _;
+    }
+
+    constructor() ERC20("Crypto Dollar", "CDAI") {
+        i_owner = msg.sender;
+    }
+
+    function mintStablecoin(uint256 _amountToMint) public payable {
+        require(msg.value > 0, "Must send ETH for collateral.");
+        require(_amountToMint > 0, "Amount to mint must be > 0.");
+        
+        s_collateral[msg.sender] += msg.value;
+        s_stablecoinDebt[msg.sender] += _amountToMint;
+
+        require(_getCollateralRatio(msg.sender) >= MIN_COLLATERALIZATION_RATIO, "Collateral ratio too low");
+        
+        _mint(msg.sender, _amountToMint);
+    }
+    
+    function redeemCollateral(uint256 _amountToBurn) public {
+        require(_amountToBurn > 0, "Amount to burn must be > 0.");
+        
+        uint256 userDebt = s_stablecoinDebt[msg.sender];
+        require(userDebt >= _amountToBurn, "Cannot burn more than you owe.");
+
+        uint256 ethToReturn = (_amountToBurn * s_collateral[msg.sender]) / userDebt;
+
+        _burn(msg.sender, _amountToBurn);
+        s_stablecoinDebt[msg.sender] -= _amountToBurn;
+        s_collateral[msg.sender] -= ethToReturn;
+
+        (bool success, ) = payable(msg.sender).call{value: ethToReturn}("");
+        require(success, "ETH transfer failed");
+    }
+
+    function _getCollateralRatio(address _user) internal view returns (uint256 ratio) {
+        uint256 collateral = s_collateral[_user];
+        uint256 debt = s_stablecoinDebt[_user];
+
+        if (debt == 0) return 2000;
+
+        uint256 collateralValueUsd = (collateral * s_ethUsdPrice) / 10**8;
+        
+        ratio = (collateralValueUsd * RATIO_DENOMINATOR) / debt;
+    }
+    
+    function getCollateralRatio(address _user) public view returns (uint256) {
+        return _getCollateralRatio(_user);
+    }
+
+    function setEthUsdPrice(uint256 _newPrice) public onlyOwner {
+        s_ethUsdPrice = _newPrice;
+    }
+    
+    function _mint(address _to, uint256 _amount) internal {
+        totalSupply += _amount;
+        balanceOf[_to] += _amount;
+        emit Transfer(address(0), _to, _amount);
+    }
+
+    function _burn(address _from, uint256 _amount) internal {
+        require(balanceOf[_from] >= _amount, "ERC20: burn amount exceeds balance");
+        balanceOf[_from] -= _amount;
+        totalSupply -= _amount;
+        emit Transfer(_from, address(0), _amount);
+    }
+}
